@@ -21,6 +21,15 @@ SetHttpHandler(function(req, res)
  req.setDataHandler(function(body)
   if #body > 8192 then res.writeHead(413);res.send('{}');return end
   local ok, data = pcall(json.decode, body)
+  if ok and type(data) == 'table' and data.action == 'status' then
+   local members = {}
+   for _, player in ipairs(GetPlayers()) do
+    members[#members+1] = {name=GetPlayerName(player), discordId=discordOf(player), serverId=tonumber(player)}
+   end
+   res.writeHead(200, {['Content-Type']='application/json'})
+   res.send(json.encode({online=true, name=GetConvar('sv_projectName',GetConvar('sv_hostname','FiveM server')),players=#members,maxPlayers=GetConvarInt('sv_maxclients',48),uptime=math.floor(GetGameTimer()/1000),members=members}))
+   return
+  end
   if not ok or type(data) ~= 'table' or type(data.discordId) ~= 'string' or not data.discordId:match('^%d+$') or type(data.reason) ~= 'string' then res.writeHead(400);res.send('{"error":"Invalid request"}');return end
   if data.action ~= 'kick' and data.action ~= 'ban' and data.action ~= 'unban' then res.writeHead(400);res.send('{}');return end
   if data.action == 'ban' then bans[data.discordId] = {reason=data.reason, at=os.time()};saveBans() end
@@ -35,3 +44,4 @@ SetHttpHandler(function(req, res)
   res.send(json.encode({ok=data.action ~= 'kick' or found, online=found, action=data.action}))
  end)
 end)
+

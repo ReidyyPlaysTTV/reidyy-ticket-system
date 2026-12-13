@@ -4,13 +4,16 @@ import os,json,sqlite3,secrets,time,hmac,hashlib,urllib.request,urllib.parse
 from pathlib import Path
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
+from env_config import load_env
+load_env()
 ROOT=Path(__file__).parent
 DEMO=os.getenv('DEMO_MODE','true').lower()=='true'
 SECRET=os.getenv('SESSION_SECRET') or secrets.token_hex(32)
-DB=os.getenv('DATABASE_PATH',str(ROOT/'data.sqlite3'))
+DB=os.getenv('DATABASE_PATH',str(ROOT/'rpanel_secure.db'))
 ROLES={'player':[],'reviewer':['applications'],'support':['tickets'],'admin':['tickets','cases','players','server'],'management':['tickets','cases','players','server','applications','settings','rules','permissions']}
 def conn():
- c=sqlite3.connect(DB);c.row_factory=sqlite3.Row;return c
+ import encrypted_store
+ return encrypted_store.connect(DB)
 def init():
  with conn() as c:
   c.execute('CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,owner TEXT NOT NULL,data TEXT NOT NULL)')
@@ -177,6 +180,10 @@ class Handler(BaseHTTPRequestHandler):
   return self.output({'error':'Not found'},404)
 import sys
 from features import install, notifications
+from portal import install_portal, periodic_sync
 install(sys.modules[__name__])
+install_portal(sys.modules[__name__])
 if __name__=='__main__':
- init();threading.Thread(target=notifications,daemon=True).start();print('Reidyy Ticket System: http://127.0.0.1:8000 | Demo mode:',DEMO);ThreadingHTTPServer((os.getenv('HOST','127.0.0.1'),int(os.getenv('PORT','8000'))),Handler).serve_forever()
+ if not DEMO and (len(os.getenv('SESSION_SECRET',''))<32 or 'replace-with' in os.getenv('SESSION_SECRET','')):raise RuntimeError('Set a unique SESSION_SECRET of at least 32 characters for live operation.')
+ init();threading.Thread(target=notifications,daemon=True).start();threading.Thread(target=periodic_sync,daemon=True).start();print('Reidyy Ticket System: http://127.0.0.1:8000 | Demo mode:',DEMO);ThreadingHTTPServer((os.getenv('HOST','127.0.0.1'),int(os.getenv('PORT','8000'))),Handler).serve_forever()
+

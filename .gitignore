@@ -3,3 +3,10 @@
 *.sqlite3-*
 __pycache__/
 fivem/reidyy_bridge/bans.json
+
+*.db
+*.db-*
+*.db.lock
+*.key
+.rpanel_master.key
+*.backup

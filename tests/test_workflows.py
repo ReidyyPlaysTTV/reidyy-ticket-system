@@ -7,14 +7,16 @@ class Workflows(unittest.TestCase):
   self.tmp=tempfile.TemporaryDirectory();server.DB=self.tmp.name+'/test.db';server.init()
   self.manager={'id':'manager','name':'Management','groups':['management'],'allowlisted':False,'linked':True}
   self.player={'id':'123456789012345678','name':'Player','groups':['nonallowlisted'],'allowlisted':False,'linked':True}
-  with server.conn() as c:c.execute('INSERT INTO members VALUES(?,?,?,?,0,1,?)',(self.player['id'],self.player['id'],'Player',json.dumps(['nonallowlisted']),int(time.time())))
+  with server.conn() as c:c.execute('INSERT INTO members(id,discord,name,groups_json,allowlisted,linked,refreshed) VALUES(?,?,?,?,0,1,?)',(self.player['id'],self.player['id'],'Player',json.dumps(['nonallowlisted']),int(time.time())))
   self.reviewer={'id':'reviewer','name':'Reviewer','groups':['reviewer'],'allowlisted':False,'linked':True}
- def tearDown(self):self.tmp.cleanup()
+ def tearDown(self):
+  import encrypted_store
+  encrypted_store.close_all();self.tmp.cleanup()
  def create(self,kind,data,u=None):return f.mutate(u or self.manager,'/api/create',{'kind':kind,'data':data})['id']
  def update(self,id,action,u=None,**kw):return f.mutate(u or self.manager,'/api/update',{'id':id,'action':action,**kw})
  def test_closed_ticket_and_notes_isolation(self):
   id=self.create('ticket',{'title':'Help','category':'General support','text':'Please help','owner':'forged','id':999},self.player)
-  self.assertEqual(f.find(id)['owner'],self.player['id']);self.update(id,'note',text='Secret');self.update(id,'status',status='Resolved')
+  self.assertEqual(f.find(id)['owner'],self.player['id']);self.update(id,'note',text='Secret');self.update(id,'status',status='Resolved',reason='Completed')
   with self.assertRaises(ValueError):self.update(id,'reply',self.player,text='Reopen')
   with self.assertRaises(ValueError):self.update(id,'evidence',self.player,url='https://example.com',label='Proof')
   self.assertNotIn('notes',f.view(self.player)['records'][0])
@@ -50,7 +52,7 @@ class Workflows(unittest.TestCase):
   with self.assertRaises(ValueError):self.create('ticket',{'title':'Appeal','category':'Ban appeal','text':'Please review'},self.player)
   r=f.find(b);r['appealAt']=int(time.time())-1;f.save_record(r)
   t=self.create('ticket',{'title':'Appeal','category':'Ban appeal','text':'Please review'},self.player)
-  self.update(t,'status',status='Resolved');self.update(t,'status',status='Open');self.update(t,'status',status='Resolved')
+  self.update(t,'status',status='Resolved',reason='Completed');self.update(t,'status',status='Open');self.update(t,'status',status='Resolved',reason='Completed')
   self.assertEqual(f.view(self.manager)['completions'][0]['count'],1)
  def test_granular_settings_and_rules(self):
   self.assertGreater(len(server.settings()['rulesSections']),10)
@@ -61,10 +63,15 @@ class Workflows(unittest.TestCase):
   opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
   def request(path,body=None):
    data=json.dumps(body).encode() if body is not None else None
-   with opener.open(urllib.request.Request(base+path,data=data,headers={'Content-Type':'application/json'})) as r:return json.load(r)
+   headers={'Content-Type':'application/json'}
+   if data is not None and path!='/api/demo':
+    with opener.open(base+'/api/session') as r:session=json.load(r)
+    headers['X-CSRF-Token']=session['user']['csrfToken']
+   with opener.open(urllib.request.Request(base+path,data=data,headers=headers)) as r:return json.load(r)
   try:
    request('/api/demo',{'group':'management'});self.assertIn('groups.edit',request('/api/session')['permissions'])
    request('/api/account/unlink',{});self.assertFalse(request('/api/session')['user']['linked'])
    with self.assertRaises(urllib.error.HTTPError):request('/api/create',{'kind':'ticket','data':{}})
   finally:http_server.shutdown();http_server.server_close()
 if __name__=='__main__':unittest.main()
+

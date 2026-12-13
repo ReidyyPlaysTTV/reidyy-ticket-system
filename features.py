@@ -47,7 +47,7 @@ def install(m):
    if not os.getenv('DISCORD_CLIENT_ID'):return self.output({'error':'Discord OAuth not configured'},503)
    state=secrets.token_urlsafe(32)
    with m.conn() as c:c.execute('INSERT INTO oauth VALUES(?,?,?,?)',(state,int(time.time())+600,u['id'] if mode=='link' else None,mode))
-   url='https://discord.com/oauth2/authorize?'+urllib.parse.urlencode({'client_id':os.environ['DISCORD_CLIENT_ID'],'redirect_uri':os.environ['PUBLIC_URL']+'/auth/callback','response_type':'code','scope':'identify guilds.members.read','state':state,'prompt':'consent'})
+   url='https://discord.com/oauth2/authorize?'+urllib.parse.urlencode({'client_id':os.environ['DISCORD_CLIENT_ID'],'redirect_uri':(os.getenv('DISCORD_REDIRECT_URI') or os.environ['PUBLIC_URL']+'/auth/discord/callback'),'response_type':'code','scope':'identify guilds.members.read','state':state,'prompt':'consent'})
    self.send_response(302);self.send_header('Location',url);self.send_header('Set-Cookie','oauth_state='+state+'; HttpOnly; SameSite=Lax; Path=/; Max-Age=600');self.end_headers();return
   if path=='/auth/callback':
    try:
@@ -61,7 +61,7 @@ def install(m):
     if flow['mode']=='link':
      u=self.session()
      if not u or u['id']!=flow['account']:raise ValueError('Account-link session changed')
-    body=urllib.parse.urlencode({'client_id':os.environ['DISCORD_CLIENT_ID'],'client_secret':os.environ['DISCORD_CLIENT_SECRET'],'grant_type':'authorization_code','code':q['code'][0],'redirect_uri':os.environ['PUBLIC_URL']+'/auth/callback'}).encode()
+    body=urllib.parse.urlencode({'client_id':os.environ['DISCORD_CLIENT_ID'],'client_secret':os.environ['DISCORD_CLIENT_SECRET'],'grant_type':'authorization_code','code':q['code'][0],'redirect_uri':(os.getenv('DISCORD_REDIRECT_URI') or os.environ['PUBLIC_URL']+'/auth/discord/callback')}).encode()
     with urllib.request.urlopen(urllib.request.Request('https://discord.com/api/oauth2/token',data=body),timeout=15) as response:token=json.load(response)['access_token']
     member=m.discord('users/@me/guilds/'+os.environ['DISCORD_GUILD_ID']+'/member',token='Bearer '+token);identity=m.discord('users/@me',token='Bearer '+token)
     with m.conn() as c:existing=c.execute('SELECT id FROM members WHERE discord=?',(identity['id'],)).fetchone()
@@ -88,7 +88,9 @@ def install(m):
  m.Handler.do_GET=get
  def post(self):
   origin=self.headers.get('Origin')
-  if origin and urllib.parse.urlparse(origin).netloc!=self.headers.get('Host'):return self.output({'error':'Invalid origin'},403)
+  allowed_hosts={self.headers.get('Host'),urllib.parse.urlparse(os.getenv('PUBLIC_URL','')).netloc}
+  if os.getenv('CODESPACE_NAME') and os.getenv('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN'):allowed_hosts.add(os.environ['CODESPACE_NAME']+'-'+os.getenv('PORT','8000')+'.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN'])
+  if origin and urllib.parse.urlparse(origin).netloc not in allowed_hosts:return self.output({'error':'Invalid origin'},403)
   size=int(self.headers.get('Content-Length','0'))
   if size>20_000_000:return self.output({'error':'Request too large'},413)
   d=json.loads(self.rfile.read(size) or '{}');path=self.path
@@ -249,7 +251,7 @@ def mutate(u,path,d):
   else:raise ValueError('Invalid record type')
   id=M.put(kind,owner,a);M.audit(u,'create.'+kind,id)
   if kind=='ticket':
-   if owner!=u['id']:queue_dm(owner,'You were added to ticket #'+str(id))
+   if owner!=u['id']:queue_dm(owner,__import__('portal').template('ticketAdded',{**a,'id':id}),'ticketAdded')
    if a.get('caseId'):
     case=find(a['caseId'],'case');case['reportLinks'].append({'id':id,'relation':'Staff-to-player'});save_record(case)
   return {'id':id}
@@ -266,7 +268,7 @@ def mutate(u,path,d):
      r['messages'].append(message(u,d['text']))
      if 'tickets.reply'in p:
       r['status']='Awaiting response'
-      for target in set([r['owner']]+r['participants']):queue_dm(target,'Staff replied to ticket #'+str(r['id']))
+      for target in set([r['owner']]+r['participants']):queue_dm(target,__import__('portal').template('ticketReply',r),'ticketReply')
     else:
      if not d['url'].startswith(('https://','http://')):raise ValueError('Invalid evidence link')
      r['evidence'].append({'url':d['url'],'label':d['label'],'at':now,'author':u['name']})
@@ -288,7 +290,7 @@ def mutate(u,path,d):
    elif action=='note':need(u,'tickets.notes');r['notes'].append(message(u,d['text']))
    elif action=='participant':
     need(u,'tickets.participants');target=resolve(d['discordId'])
-    if target not in r['participants']:r['participants'].append(target);queue_dm(target,'You were added to ticket #'+str(r['id']))
+    if target not in r['participants']:r['participants'].append(target);queue_dm(target,__import__('portal').template('ticketAdded',r),'ticketAdded')
    else:raise ValueError('Unknown ticket action')
   elif kind=='case':
    need(u,'cases.edit')
@@ -312,7 +314,7 @@ def mutate(u,path,d):
     if index < -1 or index>=len(r['answers']):raise ValueError('Invalid answer')
     if not d.get('text','').strip():raise ValueError('Feedback is empty')
     r.setdefault('feedback',[]).append({'index':index,'text':d['text'],'author':u['name'],'at':now})
-    if d.get('notify'):r['feedback'][-1]['dmId']=queue_dm(r['owner'],r['type']+' Application #'+str(r['id'])+' feedback:\n'+d['text'])
+    if d.get('notify'):r['feedback'][-1]['dmId']=queue_dm(r['owner'],r['type']+' Application #'+str(r['id'])+' feedback:\n'+d['text'],'applicationFeedback')
     save_record(r);M.audit(u,'application.feedback',r['id']);return {'ok':True}
    if d['status']not in ['Under review','Accepted','Rejected']:raise ValueError('Invalid decision')
    if d['status']=='Rejected' and not d.get('reason','').strip():raise ValueError('Rejection reason required')
@@ -355,3 +357,4 @@ def find(id,kind=None):
  if not r:raise ValueError('Record not found')
  return r
 def message(u,text):return {'author':u['name'],'staff':'tickets.reply'in M.permissions(u),'text':text,'at':int(time.time()),'roles':u['groups']}
+

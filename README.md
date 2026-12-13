@@ -1,16 +1,17 @@
 # Reidyy Ticket System
 
-Standalone ticket, case, application and community portal. Python 3.11+; standard library, SQLite, HTML/CSS/JavaScript. This is a rebuild from the original conversation requirements, not recovered Sites source.
+Standalone ticket, case, application and community portal. Python 3.11+, cryptography, SQLite, HTML/CSS/JavaScript. This is a rebuild from the original conversation requirements, not recovered Sites source.
 
 ## Run or test in GitHub Codespaces
 
 Open **Code → Codespaces → Create codespace on main**. In the terminal:
 
 ```sh
+pip install -r requirements.txt
 HOST=0.0.0.0 python3 server.py
 ```
 
-Open port 8000 in the Ports tab. **Keep the forwarded port private while demo mode is enabled.** Choose a demo group at sign-in. Management shows all settings. Use a second private browser session for a different demo player. Local Windows: `py server.py`, then http://127.0.0.1:8000. SQLite data persists in `data.sqlite3`.
+Open port 8000 in the Ports tab. **Keep the forwarded port private while demo mode is enabled.** Choose a demo group at sign-in. Management shows all settings. Use a second private browser session for a different demo player. Local Windows: `py server.py`, then http://127.0.0.1:8000. Encrypted SQLite data persists in `rpanel_secure.db`; retain `.rpanel_master.key`.
 
 Pull the newest code before testing. Stop the old process first. Back up the database before upgrading; the first v2 start migrates ticket fields and installs the full default forms/rules. Existing records remain, but the legacy default management configuration is replaced by the v2 defaults. Do not delete your database unless intentionally resetting the test site.
 
@@ -44,9 +45,9 @@ node --check public/workflows.js
 
 ## Discord setup
 
-The application **does not load `.env` automatically**. Export variables from `.env.example` in your shell, Codespaces secrets or hosting environment. Set `DEMO_MODE=false` for real operation, a stable random `SESSION_SECRET`, and HTTPS `PUBLIC_URL`. Configure `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID` and optionally `DISCORD_BOT_TOKEN`.
+Copy `.env.example` to a local `.env` or set variables in Codespaces secrets/your hosting environment. Local `.env` values are loaded automatically without overriding the real environment. Set `DEMO_MODE=false` for real operation, a stable random `SESSION_SECRET`, and HTTPS `PUBLIC_URL`. Configure `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID` and optionally `DISCORD_BOT_TOKEN`.
 
-OAuth redirect: `PUBLIC_URL/auth/callback`. Scopes: `identify guilds.members.read`. Users must belong to the guild. Management → Discord & FiveM maps Discord role IDs to panel groups, sets the Allowlist role, and configures excluded notification roles. Tokens stay in environment variables, never Git or the configuration editor.
+OAuth redirect: `PUBLIC_URL/auth/discord/callback` (or `DISCORD_REDIRECT_URI`). Scopes: `identify guilds.members.read`. Users must belong to the guild. Management → Discord & FiveM maps Discord role IDs to panel groups, sets the Allowlist role, and configures excluded notification roles. Tokens stay in environment variables, never Git or the configuration editor.
 
 Bootstrap management by configuring `BOOTSTRAP_MANAGEMENT_ROLE` to a Discord role ID before first real sign-in (see below). Demo mode permits role selection, so never expose it publicly.
 
@@ -69,3 +70,53 @@ No score is fabricated. Without `AI_CHECK_URL`, the checker reports “Not score
 Backend workflows have automated tests. Real Discord OAuth, role changes, DM delivery and account relinking need testing with your guild and credentials. The FiveM resource needs in-server verification; no game server was available during implementation. Browser behavior has syntax/runtime smoke checks, not a complete browser end-to-end suite. The original hosted Site is not modified by this repository.
 
 For production, use HTTPS, a managed reverse proxy and backups. This standard-library HTTP server is intended for controlled testing and small deployments, not an independently security-audited production service. Secrets, member data, local bans and the database are excluded from Git.
+
+
+## Community portal v3 update (current)
+
+See **FEATURES.md** for the complete specification mapping and integration boundaries. The sections below describe the current encrypted-storage setup and migration procedure.
+
+### Install and launch
+
+Python 3.11+ and the cryptography package are now required:
+
+```sh
+pip install -r requirements.txt
+HOST=0.0.0.0 python3 server.py
+```
+
+Codespaces installs requirements via its devcontainer setup. Rebuild an existing container or install requirements manually. Keep port 8000 private in demo mode. A local `.env` file is now loaded automatically (real environment variables take precedence). `RPANEL_*` host/port/URL aliases and `DISCORD_APP_TOKEN` are accepted for compatibility with your other setup. No uploaded credentials are committed.
+
+Live mode requires a unique SESSION_SECRET of at least 32 characters. Discord redirect defaults to `PUBLIC_URL/auth/discord/callback`; `DISCORD_REDIRECT_URI` may override it. A bot token, guild ID and enabled **Server Members Intent** are required for listing all guild members. The bot requires **Manage Roles** and must be above every role it adds/removes. Configure target-role lockouts and allowed approval/removal role IDs in Management → Application forms.
+
+### Encrypted persistence and migration
+
+New default database: **rpanel_secure.db**. Its on-disk schema contains an `encrypted_kv(k, v_enc, updated_at)` table. Values are Fernet-encrypted snapshots of logical SQL tables. Runtime operations use an in-memory SQL database protected by serialized transactions. Disk writes contain ciphertext, including persistent members, sessions, records and jobs. This design is single-process; do not run multiple server workers. POSIX uses an exclusive lock; on Windows, ensure one process manually.
+
+Set **RPANEL_MASTER_KEY** or retain the generated **.rpanel_master.key**. Back up the database and key separately; losing the key makes data unrecoverable. Do not delete the key to fix a decryption error. Bad keys fail closed. Keys and `.db` files are excluded from Git.
+
+For an existing database from this GitHub project's older plaintext build, stop the server, back it up, then run:
+
+```sh
+python migrate_legacy.py data.sqlite3 rpanel_secure.db
+```
+
+The migration never edits its source and refuses an existing target. On first v3 startup, new configuration fields and granular permissions are added. This tool does **not** import the different encrypted collection schema described by the other AI project; see FEATURES.md.
+
+### New operations
+
+- Refresh Portal rechecks the current member and cached portal data. Permitted staff can Sync Guild; the background interval is GUILD_SYNC_SECONDS (minimum 60).
+- Escalated tickets are restricted to their target staff group and the ticket participants. Closure requires a reason. Approved appeals lift matching bans, including a confirmed bridge unban for live bans.
+- DM notifications and role/webhook jobs are persistent with bounded retry/backoff. Sent DMs shows the actual queue state. “DM service online” checks Discord REST, not gateway presence.
+- Webhook toggles store only event names. Configure matching secret URLs in environment variables such as WEBHOOK_TICKET_CLOSED, WEBHOOK_TICKET_ESCALATED, WEBHOOK_APPLICATION_ACCEPTED, WEBHOOK_APPLICATION_REJECTED and WEBHOOK_APPEAL_CREATED.
+- Live server uses the supplied FiveM bridge status action when no TXADMIN_STATUS_URL is configured. An optional authenticated adapter can return `{online,name,players,maxPlayers,uptime,cpu,memory,members}`. Each member may include `discordId`, `name`, `license` and `txAdmin:{playtime,warns,bans,banHistory,lastSeen}`. Only known fields are retained. This is an adapter contract, not an assertion that txAdmin exposes those endpoints natively.
+
+### Tests
+
+```sh
+python -m unittest discover -s tests -v
+node --check public/workflows.js
+node --check public/portal.js
+```
+
+Backend tests include encrypted persistence/wrong-key rejection, serialized concurrent replies, CSRF, session revocation, closure reasons, escalation isolation, appeals, member metadata preservation and approval-role jobs. Discord and FiveM integration tests use mocks; real credentials/server verification remains necessary.

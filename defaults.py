@@ -144,3 +144,4 @@ Team Umbra"""),
 ('Scenario: value of life',"Scenario Questions: Please take the time to elaborate a bit on answers. Keep in mind your LIFE and your friend's LIFE are potentially at risk. Feel free to frame the scene however you'd like to provide us with an idea of how your character would really act."),
 ('Denial closing',"We're looking forward to seeing another application from you!\n\nTeam Umbra"),
 ('Overall low effort','At this time your application is being denied due to overall low effort or lack of understanding. Please review our rules and elaborate on your answers in the future: https://discord.com/channels/1359937307402174554/1359937307456569510')])]
+
